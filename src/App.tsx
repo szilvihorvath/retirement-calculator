@@ -1,122 +1,113 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useRef, useState } from 'react';
+import './App.css';
+import { CalculatorForm, type RetirementFormFieldErrors } from './components/CalculatorForm.tsx';
+import { CalculatorResults } from './components/CalculatorResults.tsx';
+import { fetchRetirementCalculation } from './api/retirementApi.ts';
+import type { RetirementCalculationInput } from '../shared/retirementSchema.ts';
+import type { RetirementCalculationResult } from '../server/retirementCalculator.ts';
 
-function App() {
-  const [count, setCount] = useState(0)
-
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+interface Calculation {
+  input: RetirementCalculationInput;
+  result: RetirementCalculationResult;
 }
 
-export default App
+function App() {
+  const [calculation, setCalculation] = useState<Calculation | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [serverFieldErrors, setServerFieldErrors] = useState<RetirementFormFieldErrors>({});
+  const [statusMessage, setStatusMessage] = useState('');
+
+  // Guards against a slower, earlier request resolving after a newer one and
+  // overwriting its result.
+  const latestRequestIdRef = useRef(0);
+
+  function handleInputsChange() {
+    // Invalidate any in-flight request so its response can never overwrite
+    // results/errors that no longer match the current inputs, and so the UI
+    // doesn't stay stuck "Calculating…" for a response that will never be
+    // applied.
+    latestRequestIdRef.current += 1;
+    setIsSubmitting(false);
+    setCalculation(null);
+    setSubmitError(null);
+    setServerFieldErrors({});
+    setStatusMessage('');
+  }
+
+  async function handleCalculate(input: RetirementCalculationInput) {
+    const requestId = ++latestRequestIdRef.current;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setServerFieldErrors({});
+    setStatusMessage('Calculating your results…');
+
+    const apiResult = await fetchRetirementCalculation(input);
+
+    if (requestId !== latestRequestIdRef.current) {
+      // A newer submission has started since this one went out; discard this
+      // now-stale response.
+      return;
+    }
+
+    setIsSubmitting(false);
+
+    if (apiResult.status === 'success') {
+      setCalculation({ input, result: apiResult.data });
+      setStatusMessage('Your results are ready.');
+      return;
+    }
+
+    setCalculation(null);
+
+    if (apiResult.status === 'validationError') {
+      const { body, ...fieldErrors } = apiResult.errors;
+      setServerFieldErrors(fieldErrors);
+
+      // Announced either via the field-specific validation summary or the
+      // `.form-general-error` role="alert" banner below; clear the status
+      // region so nothing is announced twice.
+      setSubmitError(body && body.length > 0 ? body.join(' ') : null);
+      setStatusMessage('');
+      return;
+    }
+
+    // Network/unexpected error — announced via the role="alert" banner;
+    // clear the status region so it isn't announced twice.
+    setSubmitError(apiResult.message);
+    setStatusMessage('');
+  }
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <h1>Retirement Calculator</h1>
+        <p>
+          Answer a few questions about your pay, pension and retirement plans to see whether
+          you&rsquo;re on track for the retirement income you want — and how much more you might
+          need to save each month if you&rsquo;re not.
+        </p>
+      </header>
+
+      <main>
+        <CalculatorForm
+          onSubmit={handleCalculate}
+          onInputsChange={handleInputsChange}
+          isSubmitting={isSubmitting}
+          serverFieldErrors={serverFieldErrors}
+          generalError={submitError}
+        />
+
+        <div aria-live="polite" className="visually-hidden">
+          {statusMessage}
+        </div>
+
+        {calculation && (
+          <CalculatorResults input={calculation.input} result={calculation.result} />
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default App;
